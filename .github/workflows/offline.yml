@@ -1,0 +1,109 @@
+
+name: CyIME Offline Build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-offline:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+
+      - name: Install NDK and build tools
+        run: |
+          sdkmanager "ndk;29.0.14206865"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> $GITHUB_ENV
+          echo "ANDROID_NDK=$ANDROID_HOME/ndk/29.0.14206865" >> $GITHUB_ENV
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build
+
+      - name: Cache native dependencies
+        uses: actions/cache@v6
+        with:
+          path: |
+            app/src/main/jni/onnxruntime
+            app/src/main/jniLibs/**/libonnxruntime.so
+          key: native-${{ runner.os }}-${{ hashFiles('app/build-logic/tasks-native.gradle.kts') }}
+          restore-keys: |
+            native-${{ runner.os }}-
+
+      - name: Download ONNX Runtime
+        run: ./gradlew downloadOnnx --no-daemon
+
+      - name: Cache CMake build
+        uses: actions/cache@v6
+        with:
+          path: |
+            app/.cxx
+            app/src/main/jni/boost
+            app/src/main/jni/boost-*.tar.xz
+          key: cmake-${{ runner.os }}-${{ hashFiles('app/src/main/jni/CMakeLists.txt') }}
+          restore-keys: |
+            cmake-${{ runner.os }}-
+
+      - name: Grant execute permission
+        run: chmod +x gradlew
+
+      - name: Build Offline APK with bundled models
+        run: |
+          ./gradlew assembleOffline \
+            -PbundleModels=true \
+            -PpythonExecutable=python3 \
+            --no-daemon
+
+      - name: Generate temporary signing key
+        run: |
+          keytool -genkeypair -v \
+            -keystore "$RUNNER_TEMP/offline.jks" \
+            -storepass offline-build-password \
+            -keypass offline-build-password \
+            -alias offline \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=CyIME Offline Build"
+
+      - name: Align and sign APK
+        run: |
+          APK=$(find app/build/outputs/apk/offline -name '*.apk' -type f | head -n 1)
+          test -n "$APK"
+
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+
+          "$BT/zipalign" -f -p 4 "$APK" "$RUNNER_TEMP/aligned.apk"
+
+          "$BT/apksigner" sign \
+            --ks "$RUNNER_TEMP/offline.jks" \
+            --ks-pass pass:offline-build-password \
+            --key-pass pass:offline-build-password \
+            --out "$RUNNER_TEMP/CyIME-Offline-Signed.apk" \
+            "$RUNNER_TEMP/aligned.apk"
+
+          "$BT/apksigner" verify --verbose "$RUNNER_TEMP/CyIME-Offline-Signed.apk"
+
+      - name: Upload Offline APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: CyIME-Offline-APK
+          path: ${{ runner.temp }}/CyIME-Offline-Signed.apk
+          if-no-files-found: error
+          retention-days: 14
