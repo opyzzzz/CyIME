@@ -4,13 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Optional Git tag to build (for example: v1.2.3). Leave empty to build the selected branch/ref.'
+        description: 'Optional Git tag to build and publish (for example: v1.2.3). Leave empty to build the selected branch/ref without publishing a Release.'
         required: false
         type: string
         default: ''
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-offline:
@@ -29,11 +29,21 @@ jobs:
 
       - name: Show selected source revision
         shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
           echo "Requested ref: $BUILD_REF"
           echo "Checked out commit: $(git rev-parse HEAD)"
           echo "Resolved version: $(git describe --tags --always --dirty)"
+
+          if [[ -n "$TAG" ]]; then
+            if ! git rev-parse --verify --quiet "refs/tags/$TAG^{commit}" >/dev/null; then
+              echo "::error::The requested ref '$TAG' is not a Git tag in this repository."
+              exit 1
+            fi
+            echo "Release target tag: $TAG"
+          fi
 
       - name: Set up JDK 17
         uses: actions/setup-java@v5
@@ -123,10 +133,33 @@ jobs:
           mkdir -p signed
           cp "$APK" signed/CyIME-Offline.apk
 
-      - name: Upload Offline APK
+      - name: Upload Offline APK artifact
         uses: actions/upload-artifact@v7
         with:
           name: CyIME-Offline-APK
           path: signed/CyIME-Offline.apk
           if-no-files-found: error
           retention-days: 14
+
+      - name: Publish APK to the selected GitHub Release
+        if: inputs.tag != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; replacing its Offline APK asset."
+            gh release upload "$TAG" signed/CyIME-Offline.apk \
+              --repo "$GITHUB_REPOSITORY" \
+              --clobber
+          else
+            echo "Release $TAG does not exist; creating it and uploading the Offline APK."
+            gh release create "$TAG" signed/CyIME-Offline.apk \
+              --repo "$GITHUB_REPOSITORY" \
+              --verify-tag \
+              --title "$TAG" \
+              --generate-notes
+          fi
