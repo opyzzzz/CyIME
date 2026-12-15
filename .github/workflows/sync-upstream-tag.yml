@@ -1,0 +1,82 @@
+name: Sync Upstream Latest Tag
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Check the upstream Latest release tag every 6 hours.
+    - cron: "17 */6 * * *"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-upstream-latest-tag
+  cancel-in-progress: false
+
+jobs:
+  sync-latest-tag:
+    runs-on: ubuntu-latest
+    env:
+      UPSTREAM_REPOSITORY: ${{ vars.UPSTREAM_REPOSITORY || 'Cyletix/CyIME' }}
+
+    steps:
+      - name: Checkout fork
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Find upstream Latest release tag
+        id: upstream
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          RELEASE=$(gh api "repos/$UPSTREAM_REPOSITORY/releases/latest")
+          TAG=$(jq -r '.tag_name // empty' <<< "$RELEASE")
+
+          if [[ -z "$TAG" ]]; then
+            echo "::error::The upstream repository has no Latest release tag."
+            exit 1
+          fi
+
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Upstream Latest tag: $TAG"
+
+      - name: Skip if tag already exists in this repository
+        id: exists
+        env:
+          TAG: ${{ steps.upstream.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Tag $TAG already exists in this repository; skipping."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "Tag $TAG is not present; it will be synchronized."
+          fi
+
+      - name: Fetch and push the upstream tag
+        if: steps.exists.outputs.exists == 'false'
+        env:
+          TAG: ${{ steps.upstream.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git remote add upstream "https://github.com/$UPSTREAM_REPOSITORY.git"
+          git fetch --no-tags upstream "refs/tags/$TAG:refs/tags/$TAG"
+
+          # Never overwrite an existing tag. Recheck immediately before pushing
+          # in case another run or a maintainer created it after the earlier check.
+          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
+            echo "Tag $TAG appeared during this run; skipping push."
+            exit 0
+          fi
+
+          git push origin "refs/tags/$TAG"
+          echo "Synchronized upstream Latest tag: $TAG"
