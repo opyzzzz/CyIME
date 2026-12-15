@@ -1,4 +1,3 @@
-
 name: CyIME Offline Build
 
 on:
@@ -10,6 +9,8 @@ permissions:
 jobs:
   build-offline:
     runs-on: ubuntu-latest
+    env:
+      ANDROID_NDK_VERSION: ${{ vars.ANDROID_NDK_VERSION || '29.0.14206865' }}
 
     steps:
       - name: Checkout source
@@ -32,9 +33,9 @@ jobs:
 
       - name: Install NDK and build tools
         run: |
-          sdkmanager "ndk;29.0.14206865"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> $GITHUB_ENV
-          echo "ANDROID_NDK=$ANDROID_HOME/ndk/29.0.14206865" >> $GITHUB_ENV
+          sdkmanager "ndk;${ANDROID_NDK_VERSION}"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK=$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION" >> "$GITHUB_ENV"
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build
 
@@ -62,48 +63,54 @@ jobs:
           restore-keys: |
             cmake-${{ runner.os }}-
 
+      - name: Prepare release signing configuration
+        shell: bash
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
+          ALIAS: ${{ secrets.ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for name in SIGNING_KEY KEY_STORE_PASSWORD ALIAS KEY_PASSWORD; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Missing required repository secret: $name"
+              exit 1
+            fi
+          done
+
+          # The app's Gradle signingConfig expects these exact property names.
+          umask 077
+          printf 'keyBase64=%s\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+            "$SIGNING_KEY" "$KEY_STORE_PASSWORD" "$ALIAS" "$KEY_PASSWORD" \
+            > app/keystore.properties
+
       - name: Grant execute permission
         run: chmod +x gradlew
 
-      - name: Build Offline APK with bundled models
+      - name: Build signed Offline APK with bundled models
         run: |
           ./gradlew assembleOffline \
             -PbundleModels=true \
             -PpythonExecutable=python3 \
             --no-daemon
 
-      - name: Generate temporary signing key
+      - name: Verify APK signatures
+        shell: bash
         run: |
-          keytool -genkeypair -v \
-            -keystore "$RUNNER_TEMP/offline.jks" \
-            -storepass offline-build-password \
-            -keypass offline-build-password \
-            -alias offline \
-            -keyalg RSA -keysize 2048 -validity 10000 \
-            -dname "CN=CyIME Offline Build"
-
-      - name: Align and sign APK
-        run: |
-          APK=$(find app/build/outputs/apk/offline -name '*.apk' -type f | head -n 1)
+          set -euo pipefail
+          APK=$(find app/build/outputs/apk/offline -name '*.apk' -type f | sort | head -n 1)
           test -n "$APK"
 
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
-
-          "$BT/zipalign" -f -p 4 "$APK" "$RUNNER_TEMP/aligned.apk"
-
-          "$BT/apksigner" sign \
-            --ks "$RUNNER_TEMP/offline.jks" \
-            --ks-pass pass:offline-build-password \
-            --key-pass pass:offline-build-password \
-            --out "$RUNNER_TEMP/CyIME-Offline-Signed.apk" \
-            "$RUNNER_TEMP/aligned.apk"
-
-          "$BT/apksigner" verify --verbose "$RUNNER_TEMP/CyIME-Offline-Signed.apk"
+          "$BT/apksigner" verify --verbose --print-certs "$APK"
+          mkdir -p signed
+          cp "$APK" signed/CyIME-Offline.apk
 
       - name: Upload Offline APK
         uses: actions/upload-artifact@v7
         with:
           name: CyIME-Offline-APK
-          path: ${{ runner.temp }}/CyIME-Offline-Signed.apk
+          path: signed/CyIME-Offline.apk
           if-no-files-found: error
           retention-days: 14
