@@ -29,21 +29,25 @@ jobs:
           python-version: "3.12"
 
       - name: Diagnose catalog download sources
-        id: diagnose
         shell: bash
         env:
-          MODEL_FILE: ${{ inputs.model_file }}
+          MODEL_FILE: \${{ inputs.model_file }}
         run: |
-          set -uo pipefail
+          set -euo pipefail
           python scripts/diagnose-model-downloads.py --file "$MODEL_FILE" --report model-download-diagnostics.json
           {
             echo "## Model download diagnostics"
             echo
-            echo "Requested file: `$MODEL_FILE`"
+            echo "Requested file: \`$MODEL_FILE\`"
             echo
-            if python -c 'import json; d=json.load(open("model-download-diagnostics.json")); [print(f"- **{x[\x27file\x27]}**: {x[\x27overall\x27]} ({sum(s[\x27result\x27]==\x27PASS\x27 for s in x[\x27sources\x27])}/{len(x[\x27sources\x27])} sources passed)") for x in d["files"]]' ; then
-              :
-            fi
+            python - <<'PY'
+          import json
+          with open("model-download-diagnostics.json", encoding="utf-8") as stream:
+              report = json.load(stream)
+          for item in report["files"]:
+              passed = sum(source["result"] == "PASS" for source in item["sources"])
+              print(f"- **{item['file']}**: {item['overall']} ({passed}/{len(item['sources'])} sources passed)")
+          PY
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload diagnostic report
