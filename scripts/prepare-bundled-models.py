@@ -38,7 +38,7 @@ def catalog():
                 # Read only the mirror list belonging to this ModelFile call.
                 mirror_call = re.search(
                     rf'ModelFile\("{re.escape(n)}",(?:(?!ModelFile\().)*?mirrors\s*=\s*listOf\((.*?)\)',
-                    source, re.S)
+                    block, re.S)
                 if mirror_call:
                     for prefix, mirror_url in re.findall(
                             r'(?:(DownloadMirrors\.CYIME_MODELSCOPE|\w+)\s*\+\s*)?"([^"]+)"',
