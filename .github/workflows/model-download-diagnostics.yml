@@ -31,14 +31,14 @@ jobs:
       - name: Diagnose catalog download sources
         shell: bash
         env:
-          MODEL_FILE: \${{ inputs.model_file }}
+          MODEL_FILE: ${{ inputs.model_file }}
         run: |
           set -euo pipefail
           python scripts/diagnose-model-downloads.py --file "$MODEL_FILE" --report model-download-diagnostics.json
           {
             echo "## Model download diagnostics"
             echo
-            echo "Requested file: \`$MODEL_FILE\`"
+            echo "Requested file: `$MODEL_FILE`"
             echo
             python - <<'PY'
           import json
