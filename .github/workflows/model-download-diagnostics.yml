@@ -1,0 +1,56 @@
+name: Model Download Diagnostics
+
+on:
+  workflow_dispatch:
+    inputs:
+      model_file:
+        description: "Catalog filename to test, or 'all' (downloads every catalogued model file)"
+        required: true
+        type: string
+        default: "3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx"
+
+permissions:
+  contents: read
+
+jobs:
+  diagnose-model-downloads:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v7
+        with:
+          submodules: false
+          fetch-depth: 1
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Diagnose catalog download sources
+        id: diagnose
+        shell: bash
+        env:
+          MODEL_FILE: ${{ inputs.model_file }}
+        run: |
+          set -uo pipefail
+          python scripts/diagnose-model-downloads.py --file "$MODEL_FILE" --report model-download-diagnostics.json
+          {
+            echo "## Model download diagnostics"
+            echo
+            echo "Requested file: `$MODEL_FILE`"
+            echo
+            if python -c 'import json; d=json.load(open("model-download-diagnostics.json")); [print(f"- **{x[\x27file\x27]}**: {x[\x27overall\x27]} ({sum(s[\x27result\x27]==\x27PASS\x27 for s in x[\x27sources\x27])}/{len(x[\x27sources\x27])} sources passed)") for x in d["files"]]' ; then
+              :
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload diagnostic report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: model-download-diagnostics
+          path: model-download-diagnostics.json
+          if-no-files-found: warn
+          retention-days: 14
