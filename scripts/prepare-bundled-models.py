@@ -29,8 +29,24 @@ def catalog():
             title = re.match(r'(?:"[^"]+"|\w+),\s*"([^"]+)"', block)
             # The URL is a literal or a catalog constant plus a literal (RELEASE + "translate-…"); files may list
             # download mirrors after the size.
-            files = [dict(name=n, url=(constants[c] + u if c in constants else '') if c else u, sha256=s, size=int(z)) for n,c,u,s,z in
-                     re.findall(r'ModelFile\("([^"]+)", (?:(\w+) \+ )?"([^"]*)", "([^"]*)", (\d+)L[,)]', block)]
+            files = []
+            mirror_source = (ROOT / 'app/src/main/java/com/kingzcheung/xime/model/DownloadMirrors.kt').read_text(encoding='utf-8')
+            modelscope = re.search(r'const val CYIME_MODELSCOPE = "([^"]+)"', mirror_source)[1]
+            for n, c, u, s, z in re.findall(
+                    r'ModelFile\("([^"]+)", (?:(\w+) \+ )?"([^"]*)", "([^"]*)", (\d+)L[,)]', block):
+                mirrors = []
+                # Read only the mirror list belonging to this ModelFile call.
+                mirror_call = re.search(
+                    rf'ModelFile\("{re.escape(n)}",(?:(?!ModelFile\().)*?mirrors\s*=\s*listOf\((.*?)\)',
+                    source, re.S)
+                if mirror_call:
+                    for prefix, mirror_url in re.findall(
+                            r'(?:(DownloadMirrors\.CYIME_MODELSCOPE|\w+)\s*\+\s*)?"([^"]+)"',
+                            mirror_call[1]):
+                        base = modelscope if prefix == 'DownloadMirrors.CYIME_MODELSCOPE' else constants.get(prefix, '')
+                        mirrors.append(base + mirror_url if prefix else mirror_url)
+                files.append(dict(name=n, url=(constants[c] + u if c in constants else '') if c else u,
+                                  sha256=s, size=int(z), mirrors=mirrors))
             archive = re.search(r'archiveUrl = "([^"]+)", sha256 = "([^"]+)"', block)
             if model_id in INCLUDED and (not files or (not archive and any(not f['sha256'] or not f['url'] for f in files))):
                 raise ValueError(f'Unsupported/incomplete pinned catalog: {model_id}')
@@ -42,17 +58,28 @@ def catalog():
         raise ValueError('Catalog changed: review the offline model edition before building')
     return [m for m in models if m['id'] in INCLUDED]
 
-def download(url, target, sha):
+def download(url, target, sha, mirrors=()):
     if target.is_file() and digest(target) == sha:
         return
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_suffix(target.suffix + '.part')
-    print(f'Downloading {target.name}', flush=True)
-    with urllib.request.urlopen(url, timeout=180) as src, temporary.open('wb') as dst:
-        shutil.copyfileobj(src, dst)
-    if digest(temporary) != sha:
-        raise ValueError(f'Checksum mismatch: {target.name}')
-    temporary.replace(target)
+    errors = []
+    for candidate in dict.fromkeys([url, *mirrors]):
+        try:
+            temporary.unlink(missing_ok=True)
+            print(f'Downloading {target.name} from {candidate}', flush=True)
+            with urllib.request.urlopen(candidate, timeout=180) as src, temporary.open('wb') as dst:
+                shutil.copyfileobj(src, dst)
+            actual = digest(temporary)
+            if actual != sha:
+                raise ValueError(f'Checksum mismatch: expected {sha}, got {actual}')
+            temporary.replace(target)
+            return
+        except Exception as error:
+            temporary.unlink(missing_ok=True)
+            errors.append(f'{candidate}: {error}')
+            print(f'Download failed; trying next source: {error}', flush=True)
+    raise RuntimeError(f'All download sources failed for {target.name}:\n' + '\n'.join(errors))
 
 def prepare(output, cache, selected=None):
     payload = output / 'bundled-models'
@@ -94,7 +121,7 @@ def prepare(output, cache, selected=None):
                         shutil.copyfileobj(src, dst)
             else:
                 cached = cache / model['id'] / info['name']
-                download(info['url'], cached, info['sha256'])
+                download(info['url'], cached, info['sha256'], info.get('mirrors', []))
                 if not target.is_file() or digest(target) != info['sha256']:
                     shutil.copyfile(cached, target)
             if not target.stat().st_size or info['size'] and target.stat().st_size != info['size']:
