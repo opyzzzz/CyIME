@@ -148,7 +148,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: OPYIME离线版-Offline-APK
-          path: signed/CyIME-Offline.apk
+          path: signed/OPYIME离线版-Offline.apk
           if-no-files-found: error
           retention-days: 14
 
@@ -163,12 +163,12 @@ jobs:
 
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release $TAG already exists; replacing its Offline APK asset."
-            gh release upload "$TAG" signed/CyIME-Offline.apk \
+            gh release upload "$TAG" signed/OPYIME离线版-Offline.apk \
               --repo "$GITHUB_REPOSITORY" \
               --clobber
           else
             echo "Release $TAG does not exist; creating it and uploading the Offline APK."
-            gh release create "$TAG" signed/CyIME-Offline.apk \
+            gh release create "$TAG" signed/OPYIME离线版-Offline.apk \
               --repo "$GITHUB_REPOSITORY" \
               --verify-tag \
               --title "$TAG" \
