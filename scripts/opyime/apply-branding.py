@@ -44,14 +44,21 @@ if current_name not in ("CyIME", "OPYIME离线版"):
 gradle_new = name_line.sub(r'\g<1>"OPYIME离线版"', gradle_new, count=1)
 write_if_changed(GRADLE, gradle, gradle_new)
 
-strings = read(STRINGS)
-if "CyIME" in strings:
-    strings_new = strings.replace("CyIME", "OPYIME离线版")
-elif "OPYIME离线版" in strings:
-    strings_new = strings
-else:
-    raise SystemExit("::error::Could not find app identity strings in strings.xml")
-write_if_changed(STRINGS, strings, strings_new)
+STRING_FILES = [
+    STRINGS,
+    ROOT / "app/src/main/res/values-en/strings.xml",
+    ROOT / "app/src/main/res/values-ja/strings.xml",
+    ROOT / "app/src/main/res/values-b+zh+Hant/strings.xml",
+]
+for string_file in STRING_FILES:
+    strings = read(string_file)
+    if "CyIME" in strings:
+        strings_new = strings.replace("CyIME", "OPYIME离线版")
+    elif "OPYIME离线版" in strings:
+        strings_new = strings
+    else:
+        raise SystemExit(f"::error::Could not find app identity strings in {string_file.relative_to(ROOT)}")
+    write_if_changed(string_file, strings, strings_new)
 
 activity = read(ACTIVITY)
 warning_calls = list(re.finditer(r'(?m)^\s*com\.kingzcheung\.xime\.security\.InstallIntegrityWarning\(\)\s*\n?', activity))
