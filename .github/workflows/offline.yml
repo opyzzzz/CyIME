@@ -1,4 +1,4 @@
-name: CyIME Offline Build
+name: OPYIME离线版离线构建
 
 on:
   workflow_dispatch:
@@ -26,6 +26,17 @@ jobs:
           ref: ${{ inputs.tag || github.ref }}
           submodules: recursive
           fetch-depth: 0
+
+      # The requested tag may be an unmodified upstream tag. Load the maintained
+      # patch from this repository's main branch and apply it to that source tree.
+      - name: Apply OPYIME branding patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main
+          mkdir -p scripts/opyime
+          git show origin/main:scripts/opyime/apply-branding.py > scripts/opyime/apply-branding.py
+          python3 scripts/opyime/apply-branding.py
 
       - name: Show selected source revision
         shell: bash
@@ -131,12 +142,12 @@ jobs:
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
           "$BT/apksigner" verify --verbose --print-certs "$APK"
           mkdir -p signed
-          cp "$APK" signed/CyIME-Offline.apk
+          cp "$APK" signed/OPYIME离线版-Offline.apk
 
       - name: Upload Offline APK artifact
         uses: actions/upload-artifact@v7
         with:
-          name: CyIME-Offline-APK
+          name: OPYIME离线版-Offline-APK
           path: signed/CyIME-Offline.apk
           if-no-files-found: error
           retention-days: 14
