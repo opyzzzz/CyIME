@@ -5,7 +5,6 @@ Safe to run repeatedly. Fails closed when upstream changes an expected anchor.
 """
 from pathlib import Path
 import re
-import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 GRADLE = ROOT / "app/build.gradle.kts"
@@ -26,23 +25,23 @@ def write_if_changed(path: Path, old: str, new: str) -> None:
 
 # Keep the Kotlin namespace and all source package paths unchanged.
 gradle = read(GRADLE)
-id_line = re.compile(r'(?m)^(\\s*applicationId\\s*=\\s*)"([^"]+)"\\s*$')
+id_line = re.compile(r'(?m)^(\s*applicationId\s*=\s*)"([^"]+)"\s*$')
 ids = list(id_line.finditer(gradle))
 if len(ids) != 1:
     raise SystemExit("::error::Expected exactly one applicationId assignment in app/build.gradle.kts")
 current_id = ids[0].group(2)
 if current_id not in ("com.cyletix.cyime", "com.offline.opyime"):
     raise SystemExit(f"::error::Unexpected upstream applicationId: {current_id}")
-gradle_new = id_line.sub(r'\\g<1>"com.offline.opyime"', gradle, count=1)
+gradle_new = id_line.sub(r'\g<1>"com.offline.opyime"', gradle, count=1)
 
-name_line = re.compile(r'(?m)^(\\s*val appName\\s*=\\s*)"([^"]+)"\\s*$')
+name_line = re.compile(r'(?m)^(\s*val appName\s*=\s*)"([^"]+)"\s*$')
 names = list(name_line.finditer(gradle_new))
 if len(names) != 1:
     raise SystemExit("::error::Expected exactly one APK appName declaration in app/build.gradle.kts")
 current_name = names[0].group(2)
 if current_name not in ("CyIME", "OPYIME离线版"):
     raise SystemExit(f"::error::Unexpected APK appName: {current_name}")
-gradle_new = name_line.sub(r'\\g<1>"OPYIME离线版"', gradle_new, count=1)
+gradle_new = name_line.sub(r'\g<1>"OPYIME离线版"', gradle_new, count=1)
 write_if_changed(GRADLE, gradle, gradle_new)
 
 strings = read(STRINGS)
@@ -55,14 +54,14 @@ else:
 write_if_changed(STRINGS, strings, strings_new)
 
 activity = read(ACTIVITY)
-warning_calls = list(re.finditer(r'(?m)^\\s*com\\.kingzcheung\\.xime\\.security\\.InstallIntegrityWarning\\(\\)\\s*\\n?', activity))
+warning_calls = list(re.finditer(r'(?m)^\s*com\.kingzcheung\.xime\.security\.InstallIntegrityWarning\(\)\s*\n?', activity))
 if len(warning_calls) > 1:
     raise SystemExit("::error::Found multiple InstallIntegrityWarning calls; review upstream changes")
 if warning_calls:
     start = warning_calls[0].start()
     # Remove the immediately preceding explanatory comment, if it is the known warning comment.
     prefix = activity[:start]
-    comment = re.search(r'(?m)^\\s*// 装的不是作者签名的包就提示（每次打开设置一次）。\\n$', prefix)
+    comment = re.search(r'(?m)^\s*// 装的不是作者签名的包就提示（每次打开设置一次）。\n$', prefix)
     if comment and comment.end() == start:
         start = comment.start()
     activity_new = activity[:start] + activity[warning_calls[0].end():]
