@@ -25,7 +25,7 @@ def write_if_changed(path: Path, old: str, new: str) -> None:
 
 # Keep the Kotlin namespace and all source package paths unchanged.
 gradle = read(GRADLE)
-id_line = re.compile(r'(?m)^([ \t]*applicationId[ \t]*=[ \t]*)"([^"]+)"\s*$')
+id_line = re.compile(r'(?m)^([ \t]*applicationId[ \t]*=[ \t]*)"([^"]+)"[ \t]*$')
 ids = list(id_line.finditer(gradle))
 if len(ids) != 1:
     raise SystemExit("::error::Expected exactly one applicationId assignment in app/build.gradle.kts")
@@ -34,7 +34,7 @@ if current_id not in ("com.cyletix.cyime", "com.offline.opyime"):
     raise SystemExit(f"::error::Unexpected upstream applicationId: {current_id}")
 gradle_new = id_line.sub(r'\g<1>"com.offline.opyime"', gradle, count=1)
 
-name_line = re.compile(r'(?m)^([ \t]*val appName[ \t]*=[ \t]*)"([^"]+)"\s*$')
+name_line = re.compile(r'(?m)^([ \t]*val appName[ \t]*=[ \t]*)"([^"]+)"[ \t]*$')
 names = list(name_line.finditer(gradle_new))
 if len(names) != 1:
     raise SystemExit("::error::Expected exactly one APK appName declaration in app/build.gradle.kts")
@@ -61,7 +61,7 @@ for string_file in STRING_FILES:
     write_if_changed(string_file, strings, strings_new)
 
 activity = read(ACTIVITY)
-warning_calls = list(re.finditer(r'(?m)^\s*com\.kingzcheung\.xime\.security\.InstallIntegrityWarning\(\)\s*\n?', activity))
+warning_calls = list(re.finditer(r'(?m)^[ \t]*com\.kingzcheung\.xime\.security\.InstallIntegrityWarning\(\)[ \t]*\n?', activity))
 if len(warning_calls) > 1:
     raise SystemExit("::error::Found multiple InstallIntegrityWarning calls; review upstream changes")
 if warning_calls:
