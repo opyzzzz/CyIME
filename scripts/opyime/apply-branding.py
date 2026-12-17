@@ -76,4 +76,38 @@ else:
     activity_new = activity
 write_if_changed(ACTIVITY, activity, activity_new)
 
+
+def patch_offline_model_download() -> None:
+    """Prefer pinned ModelScope mirrors without depending on upstream URL hosts."""
+    path = ROOT / "scripts/prepare-bundled-models.py"
+    source = read(path)
+    marker = "# OPYIME: prefer ModelScope mirrors when available."
+    if marker in source:
+        print(f"Already patched: {path.relative_to(ROOT)} (ModelScope-first)")
+        return
+
+    anchor = "    for candidate in dict.fromkeys([url, *mirrors]):"
+    if source.count(anchor) != 1:
+        raise SystemExit(
+            "::error::Could not uniquely locate the bundled-model download loop; "
+            "review the upstream prepare-bundled-models.py before updating this patch."
+        )
+
+    replacement = """    # OPYIME: prefer ModelScope mirrors when available.
+    from urllib.parse import urlsplit
+
+    def is_modelscope(candidate):
+        host = (urlsplit(candidate).hostname or "").lower()
+        return host == "modelscope.cn" or host.endswith(".modelscope.cn")
+
+    candidates = sorted(
+        dict.fromkeys([url, *mirrors]),
+        key=lambda candidate: not is_modelscope(candidate),
+    )
+    for candidate in candidates:"""
+    patched = source.replace(anchor, replacement, 1)
+    write_if_changed(path, source, patched)
+
+patch_offline_model_download()
+
 print("OPYIME patch applied. InstallIntegrity.kt and OFFICIAL_CERTS were not modified.")
