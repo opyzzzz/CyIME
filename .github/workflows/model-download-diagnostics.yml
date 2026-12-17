@@ -1,16 +1,27 @@
 name: Model Download Diagnostics
 
+run-name: Model diagnostics - ${{ inputs.model_file || 'default model' }}
+
 on:
   workflow_dispatch:
     inputs:
       model_file:
-        description: "Catalog filename to test, or 'all' (downloads every catalogued model file)"
+        description: "Catalog filename to test, or 'all'"
         required: true
         type: string
         default: "3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx"
+      timeout:
+        description: "Per-source network timeout in seconds"
+        required: true
+        type: number
+        default: 180
 
 permissions:
   contents: read
+
+concurrency:
+  group: model-download-diagnostics-${{ github.ref }}-${{ inputs.model_file }}
+  cancel-in-progress: false
 
 jobs:
   diagnose-model-downloads:
@@ -28,33 +39,104 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Diagnose catalog download sources
+      - name: Validate diagnostic script
+        run: python -m py_compile scripts/diagnose-model-downloads.py
+
+      - name: Probe every catalogued source
+        id: diagnose
         shell: bash
         env:
           MODEL_FILE: ${{ inputs.model_file }}
+          TIMEOUT: ${{ inputs.timeout }}
         run: |
-          set -euo pipefail
-          python scripts/diagnose-model-downloads.py --file "$MODEL_FILE" --report model-download-diagnostics.json
-          {
-            echo "## Model download diagnostics"
-            echo
-            echo "Requested file: `$MODEL_FILE`"
-            echo
-            python - <<'PY'
-          import json
-          with open("model-download-diagnostics.json", encoding="utf-8") as stream:
-              report = json.load(stream)
-          for item in report["files"]:
-              passed = sum(source["result"] == "PASS" for source in item["sources"])
-              print(f"- **{item['file']}**: {item['overall']} ({passed}/{len(item['sources'])} sources passed)")
-          PY
-          } >> "$GITHUB_STEP_SUMMARY"
+          set +e
+          python -u scripts/diagnose-model-downloads.py \
+            --file "$MODEL_FILE" \
+            --timeout "$TIMEOUT" \
+            --report model-download-diagnostics.json 2>&1 | tee model-download-diagnostics.log
+          status=${PIPESTATUS[0]}
+          set -e
+          echo "exit_code=$status" >> "$GITHUB_OUTPUT"
+          if [ "$status" -ne 0 ]; then
+            echo "::error::Diagnostic script failed before completing. See model-download-diagnostics.log."
+          fi
+          exit "$status"
 
-      - name: Upload diagnostic report
+      - name: Publish detailed diagnostic summary
+        if: always()
+        shell: bash
+        env:
+          MODEL_FILE: ${{ inputs.model_file }}
+          DIAGNOSTIC_EXIT: ${{ steps.diagnose.outputs.exit_code }}
+        run: |
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          from pathlib import Path
+
+          print("# Model download diagnostics")
+          print()
+          print(f"- Requested file: `{__import__('os').environ['MODEL_FILE']}`")
+          print(f"- Diagnostic script exit code: `{__import__('os').environ.get('DIAGNOSTIC_EXIT') or 'not completed'}`")
+          report_path = Path("model-download-diagnostics.json")
+          if not report_path.exists():
+              print()
+              print("**No JSON report was produced.** Inspect the uploaded diagnostic log for a parser or runtime error.")
+              raise SystemExit(0)
+
+          report = json.loads(report_path.read_text(encoding="utf-8"))
+          for item in report.get("files", []):
+              print()
+              print(f"## {item.get('file', 'unknown file')} — {item.get('overall', 'UNKNOWN')}")
+              print(f"- Expected: {item.get('size', '?'):,} bytes")
+              print(f"- Expected SHA-256: `{item.get('sha256', '?')}`")
+              sources = item.get("sources", [])
+              if not sources:
+                  print("- **No usable URLs were parsed from the catalog.**")
+              for source in sources:
+                  print()
+                  print(f"### {source.get('result', 'UNKNOWN')}: {source.get('url', 'unknown URL')}")
+                  for key, label in (
+                      ("http_status", "HTTP status"),
+                      ("final_url", "Final URL after redirects"),
+                      ("bytes", "Downloaded bytes"),
+                      ("expected_bytes", "Expected bytes"),
+                      ("size_match", "Size matches"),
+                      ("sha256", "Actual SHA-256"),
+                      ("expected_sha256", "Expected SHA-256"),
+                      ("sha256_match", "SHA-256 matches"),
+                      ("seconds", "Elapsed seconds"),
+                      ("error", "Error"),
+                  ):
+                      if key in source:
+                          print(f"- {label}: `{source[key]}`")
+          PY
+
+      - name: Fail if no source matches the pinned model
+        if: steps.diagnose.outcome == 'success'
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          path = Path("model-download-diagnostics.json")
+          if not path.exists():
+              raise SystemExit("Diagnostic report is missing")
+          report = json.loads(path.read_text(encoding="utf-8"))
+          failed = [item["file"] for item in report.get("files", [])
+                    if item.get("overall") != "PASS"]
+          if failed:
+              raise SystemExit("No source passed size + SHA-256 validation for: " + ", ".join(failed))
+          print("At least one source passed validation for every requested file.")
+          PY
+
+      - name: Upload diagnostic logs and report
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: model-download-diagnostics
-          path: model-download-diagnostics.json
+          name: model-download-diagnostics-${{ github.run_id }}
+          path: |
+            model-download-diagnostics.json
+            model-download-diagnostics.log
           if-no-files-found: warn
           retention-days: 14
