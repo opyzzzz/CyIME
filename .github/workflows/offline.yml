@@ -125,34 +125,73 @@ jobs:
       - name: Grant execute permission
         run: chmod +x gradlew
 
-      - name: Build signed Offline APK with bundled models
-        run: |
-          ./gradlew assembleOffline \
-            -PbundleModels=true \
-            -PpythonExecutable=python3 \
-            --no-daemon
-
-      - name: Verify APK signatures
+      - name: Build standard and full Offline APKs
         shell: bash
         run: |
           set -euo pipefail
-          APK=$(find app/build/outputs/apk/offline -name '*.apk' -type f | sort | head -n 1)
-          test -n "$APK"
 
-          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
-          "$BT/apksigner" verify --verbose --print-certs "$APK"
-          mkdir -p signed
-          cp "$APK" signed/OPYIME离线版-Offline.apk
+          BT=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
+          if [[ -z "$BT" || ! -x "$BT/apksigner" ]]; then
+            echo "::error::Android build-tools with apksigner were not found."
+            exit 1
+          fi
 
-      - name: Upload Offline APK artifact
+          build_edition() {
+            local edition="$1"
+            local bundle_models="$2"
+            local output_dir="artifacts/$edition"
+            local -a apks=()
+
+            echo "::group::Build $edition edition"
+            rm -rf app/build/outputs/apk/offline "$output_dir"
+            mkdir -p "$output_dir"
+
+            ./gradlew assembleOffline \
+              -PbundleModels="$bundle_models" \
+              -PpythonExecutable=python3 \
+              --no-daemon
+
+            mapfile -d '' apks < <(
+              find app/build/outputs/apk/offline -type f -name '*.apk' -print0 | sort -z
+            )
+            if [[ ${#apks[@]} -eq 0 ]]; then
+              echo "::error::No APKs were generated for $edition."
+              exit 1
+            fi
+
+            for apk in "${apks[@]}"; do
+              "$BT/apksigner" verify --verbose --print-certs "$apk"
+              cp "$apk" "$output_dir/"
+              echo "Collected $output_dir/$(basename "$apk")"
+            done
+            echo "::endgroup::"
+          }
+
+          # The Gradle property remains the single source of truth for edition contents.
+          build_edition standard false
+          build_edition full true
+
+          mapfile -d '' ALL_APKS < <(
+            find artifacts -type f -name '*.apk' -print0 | sort -z
+          )
+          if [[ ${#ALL_APKS[@]} -ne 2 ]]; then
+            echo "::error::Expected exactly two edition APKs, found ${#ALL_APKS[@]}."
+            printf '%s\n' "${ALL_APKS[@]}"
+            exit 1
+          fi
+
+          echo "Built APKs:"
+          printf '%s\n' "${ALL_APKS[@]}"
+
+      - name: Upload standard and full APK artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: OPYIME离线版-Offline-APK
-          path: signed/OPYIME离线版-Offline.apk
+          name: OPYIME离线版-APKs
+          path: artifacts/
           if-no-files-found: error
           retention-days: 14
 
-      - name: Publish APK to the selected GitHub Release
+      - name: Publish standard and full APKs to the selected GitHub Release
         if: inputs.tag != ''
         shell: bash
         env:
@@ -161,14 +200,22 @@ jobs:
         run: |
           set -euo pipefail
 
+          mapfile -d '' APKS < <(
+            find artifacts -type f -name '*.apk' -print0 | sort -z
+          )
+          if [[ ${#APKS[@]} -ne 2 ]]; then
+            echo "::error::Expected both standard and full APKs before publishing."
+            exit 1
+          fi
+
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Release $TAG already exists; replacing its Offline APK asset."
-            gh release upload "$TAG" signed/OPYIME离线版-Offline.apk \
+            echo "Release $TAG already exists; replacing the standard and full APK assets."
+            gh release upload "$TAG" "${APKS[@]}" \
               --repo "$GITHUB_REPOSITORY" \
               --clobber
           else
-            echo "Release $TAG does not exist; creating it and uploading the Offline APK."
-            gh release create "$TAG" signed/OPYIME离线版-Offline.apk \
+            echo "Release $TAG does not exist; creating it with both APK editions."
+            gh release create "$TAG" "${APKS[@]}" \
               --repo "$GITHUB_REPOSITORY" \
               --verify-tag \
               --title "$TAG" \
