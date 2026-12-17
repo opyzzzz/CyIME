@@ -203,9 +203,8 @@ jobs:
           mapfile -d '' APKS < <(
             find artifacts -type f -name '*.apk' -print0 | sort -z
           )
-          if [[ ! -d artifacts/standard || ! -d artifacts/full ]] ||
-             ! find artifacts/standard -type f -name '*.apk' -print -quit | grep -q . ||
-             ! find artifacts/full -type f -name '*.apk' -print -quit | grep -q .; then
+          if [[ -z "$(find artifacts/standard -type f -name '*.apk' -print -quit)" ]] ||
+             [[ -z "$(find artifacts/full -type f -name '*.apk' -print -quit)" ]]; then
             echo "::error::Both standard and full APK outputs are required before publishing."
             exit 1
           fi
