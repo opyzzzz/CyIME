@@ -78,7 +78,7 @@ write_if_changed(ACTIVITY, activity, activity_new)
 
 
 def patch_offline_model_download() -> None:
-    """Prefer pinned ModelScope mirrors without depending on upstream URL hosts."""
+    """Prefer pinned ModelScope mirrors across current and legacy model packers."""
     path = ROOT / "scripts/prepare-bundled-models.py"
     source = read(path)
     marker = "# OPYIME: prefer ModelScope mirrors when available."
@@ -86,14 +86,10 @@ def patch_offline_model_download() -> None:
         print(f"Already patched: {path.relative_to(ROOT)} (ModelScope-first)")
         return
 
+    # Current packer already exposes a URL/mirrors candidate loop.
     anchor = "    for candidate in dict.fromkeys([url, *mirrors]):"
-    if source.count(anchor) != 1:
-        raise SystemExit(
-            "::error::Could not uniquely locate the bundled-model download loop; "
-            "review the upstream prepare-bundled-models.py before updating this patch."
-        )
-
-    replacement = """    # OPYIME: prefer ModelScope mirrors when available.
+    if source.count(anchor) == 1:
+        replacement = """    # OPYIME: prefer ModelScope mirrors when available.
     from urllib.parse import urlsplit
 
     def is_modelscope(candidate):
@@ -105,7 +101,147 @@ def patch_offline_model_download() -> None:
         key=lambda candidate: not is_modelscope(candidate),
     )
     for candidate in candidates:"""
-    patched = source.replace(anchor, replacement, 1)
+        patched = source.replace(anchor, replacement, 1)
+        write_if_changed(path, source, patched)
+        return
+
+    # Legacy packer (e.g. tag 1.16.12) discarded ModelFile.mirrors and had
+    # a single-source download(). Wrap its catalog/download functions rather
+    # than depending on the newer packer's implementation details.
+    legacy_download = "def download(url, target, sha):"
+    legacy_call = "                download(info['url'], cached, info['sha256'])"
+    main_guard = "if __name__ == '__main__':"
+    if (source.count(legacy_download) != 1
+            or source.count(legacy_call) != 1
+            or source.count(main_guard) != 1):
+        raise SystemExit(
+            "::error::Unsupported bundled-model packer layout; "
+            "review prepare-bundled-models.py before updating this compatibility patch."
+        )
+
+    legacy_patch = r'''
+# OPYIME: prefer ModelScope mirrors when available.
+from urllib.parse import urlsplit
+
+_original_catalog = catalog
+_original_download = download
+
+
+def _opyime_model_file_mirrors(model_id, file_name):
+    catalog_paths = (
+        ROOT / "app/src/main/java/com/kingzcheung/xime/model/BuiltinModelCatalog.kt",
+        ROOT / "app/src/main/java/com/kingzcheung/xime/speech/SpeechModelCatalog.kt",
+    )
+    mirror_constants_path = ROOT / "app/src/main/java/com/kingzcheung/xime/model/DownloadMirrors.kt"
+    mirror_constants_source = mirror_constants_path.read_text(encoding="utf-8")
+    match = re.search(r'const val CYIME_MODELSCOPE = "([^"]+)"', mirror_constants_source)
+    modelscope_base = match.group(1) if match else None
+
+    for catalog_path in catalog_paths:
+        if not catalog_path.is_file():
+            continue
+        catalog_source = catalog_path.read_text(encoding="utf-8")
+        constants = dict(re.findall(r'const val (\w+) = "([^"]+)"', catalog_source))
+        for model_block in catalog_source.split("ModelInfo(")[1:]:
+            model_literal = re.match(r'"([^"]+)"', model_block)
+            model_constants = dict(re.findall(r'const val (\w+) = "([^"]+)"', catalog_source))
+            model_key = model_literal.group(1) if model_literal else ""
+            if not model_key:
+                key_match = re.match(r'(\w+)', model_block)
+                model_key = constants.get(key_match.group(1), "") if key_match else ""
+            if model_key != model_id:
+                continue
+            model_block = "ModelVersion(".join(model_block.split("ModelVersion(")[:2])
+            needle = 'ModelFile("' + file_name + '"'
+            position = model_block.find(needle)
+            if position < 0:
+                return []
+            opening = model_block.find("(", position)
+            depth = 0
+            in_string = False
+            escaped = False
+            closing = None
+            for index in range(opening, len(model_block)):
+                char = model_block[index]
+                if in_string:
+                    if escaped:
+                        escaped = False
+                    elif char == "\\":
+                        escaped = True
+                    elif char == '"':
+                        in_string = False
+                    continue
+                if char == '"':
+                    in_string = True
+                elif char == "(":
+                    depth += 1
+                elif char == ")":
+                    depth -= 1
+                    if depth == 0:
+                        closing = index
+                        break
+            if closing is None:
+                return []
+            constructor = model_block[position:closing + 1]
+            mirrors_match = re.search(r'\bmirrors\s*=\s*listOf\((.*?)\)', constructor, re.S)
+            if not mirrors_match:
+                return []
+            mirrors = []
+            for prefix, value in re.findall(
+                    r'(?:(DownloadMirrors\.CYIME_MODELSCOPE|[A-Za-z_]\w*)\s*\+\s*)?"([^"]+)"',
+                    mirrors_match.group(1)):
+                if prefix == "DownloadMirrors.CYIME_MODELSCOPE":
+                    base = modelscope_base
+                else:
+                    base = constants.get(prefix, "") if prefix else ""
+                candidate = base + value
+                if candidate:
+                    mirrors.append(candidate)
+            return mirrors
+    return []
+
+
+def catalog():
+    models = _original_catalog()
+    for model in models:
+        for info in model["files"]:
+            info["mirrors"] = _opyime_model_file_mirrors(model["id"], info["name"])
+    return models
+
+
+def download(url, target, sha, mirrors=()):
+    if target.is_file() and digest(target) == sha:
+        return
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_suffix(target.suffix + ".part")
+    unique = dict.fromkeys([url, *mirrors])
+    candidates = sorted(
+        unique,
+        key=lambda candidate: not (
+            (urlsplit(candidate).hostname or "").lower() == "modelscope.cn"
+            or (urlsplit(candidate).hostname or "").lower().endswith(".modelscope.cn")
+        ),
+    )
+    failures = []
+    for candidate in candidates:
+        try:
+            print(f"Downloading {target.name} from {urlsplit(candidate).hostname}", flush=True)
+            with urllib.request.urlopen(candidate, timeout=180) as src, temporary.open("wb") as dst:
+                shutil.copyfileobj(src, dst)
+            if digest(temporary) != sha:
+                raise ValueError(f"Checksum mismatch: {target.name} from {urlsplit(candidate).hostname}")
+            temporary.replace(target)
+            return
+        except Exception as error:
+            failures.append(f"{candidate}: {error}")
+            temporary.unlink(missing_ok=True)
+            print(f"Download source failed; trying next mirror: {error}", flush=True)
+    raise ValueError("All download sources failed for " + target.name + ": " + " | ".join(failures))
+
+
+'''
+    patched = source.replace(main_guard, legacy_patch + main_guard, 1)
+    patched = patched.replace(legacy_call, "                download(info['url'], cached, info['sha256'], info.get('mirrors', ()))", 1)
     write_if_changed(path, source, patched)
 
 patch_offline_model_download()
