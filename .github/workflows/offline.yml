@@ -174,8 +174,8 @@ jobs:
           mapfile -d '' ALL_APKS < <(
             find artifacts -type f -name '*.apk' -print0 | sort -z
           )
-          if [[ ${#ALL_APKS[@]} -ne 2 ]]; then
-            echo "::error::Expected exactly two edition APKs, found ${#ALL_APKS[@]}."
+          if [[ ${#ALL_APKS[@]} -lt 2 ]]; then
+            echo "::error::Expected APK outputs from both editions; found only ${#ALL_APKS[@]} total."
             printf '%s\n' "${ALL_APKS[@]}"
             exit 1
           fi
@@ -203,8 +203,10 @@ jobs:
           mapfile -d '' APKS < <(
             find artifacts -type f -name '*.apk' -print0 | sort -z
           )
-          if [[ ${#APKS[@]} -ne 2 ]]; then
-            echo "::error::Expected both standard and full APKs before publishing."
+          if [[ ! -d artifacts/standard || ! -d artifacts/full ]] ||
+             ! find artifacts/standard -type f -name '*.apk' -print -quit | grep -q . ||
+             ! find artifacts/full -type f -name '*.apk' -print -quit | grep -q .; then
+            echo "::error::Both standard and full APK outputs are required before publishing."
             exit 1
           fi
 
