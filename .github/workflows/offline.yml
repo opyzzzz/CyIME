@@ -4,10 +4,10 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Optional Git tag to build and publish (for example: v1.2.3). Leave empty to build the selected branch/ref without publishing a Release.'
+        description: 'Git tag to build and publish. Defaults to latest version tag; enter a tag such as v1.2.3 to build a specific version.'
         required: false
         type: string
-        default: ''
+        default: 'latest'
 
 permissions:
   contents: write
@@ -17,13 +17,40 @@ jobs:
     runs-on: ubuntu-latest
     env:
       ANDROID_NDK_VERSION: ${{ vars.ANDROID_NDK_VERSION || '29.0.14206865' }}
-      BUILD_REF: ${{ inputs.tag || github.ref }}
-
     steps:
+      - name: Resolve build tag
+        id: resolve-tag
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REQUESTED_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          mapfile -t tags < <(gh api --paginate "repos/$GITHUB_REPOSITORY/tags" --jq '.[].name')
+          if [[ ${#tags[@]} -eq 0 ]]; then
+            echo "::error::No Git tags were found in $GITHUB_REPOSITORY."
+            exit 1
+          fi
+          if [[ -z "$REQUESTED_TAG" || "$REQUESTED_TAG" == "latest" ]]; then
+            resolved_tag=$(printf '%s\n' "${tags[@]}" | sort -V | tail -n 1)
+            echo "Selected latest version tag: $resolved_tag"
+          else
+            resolved_tag=""
+            for tag in "${tags[@]}"; do
+              if [[ "$tag" == "$REQUESTED_TAG" ]]; then resolved_tag="$tag"; break; fi
+            done
+            if [[ -z "$resolved_tag" ]]; then
+              echo "::error::The requested tag '$REQUESTED_TAG' does not exist in this repository."
+              exit 1
+            fi
+            echo "Selected requested tag: $resolved_tag"
+          fi
+          echo "tag=$resolved_tag" >> "$GITHUB_OUTPUT"
+
       - name: Checkout source
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ steps.resolve-tag.outputs.tag }}
           submodules: recursive
           fetch-depth: 0
 
@@ -41,20 +68,18 @@ jobs:
       - name: Show selected source revision
         shell: bash
         env:
-          TAG: ${{ inputs.tag }}
+          BUILD_REF: ${{ steps.resolve-tag.outputs.tag }}
         run: |
           set -euo pipefail
-          echo "Requested ref: $BUILD_REF"
+          echo "Selected tag: $BUILD_REF"
           echo "Checked out commit: $(git rev-parse HEAD)"
           echo "Resolved version: $(git describe --tags --always --dirty)"
-
-          if [[ -n "$TAG" ]]; then
-            if ! git rev-parse --verify --quiet "refs/tags/$TAG^{commit}" >/dev/null; then
-              echo "::error::The requested ref '$TAG' is not a Git tag in this repository."
-              exit 1
-            fi
-            echo "Release target tag: $TAG"
-          fi
+          echo "Release target tag: $BUILD_REF"
+          {
+            echo "### Offline build source"
+            echo "- Selected tag: $BUILD_REF"
+            echo "- Commit: $(git rev-parse HEAD)"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v5
@@ -192,11 +217,10 @@ jobs:
           retention-days: 14
 
       - name: Publish standard and full APKs to the selected GitHub Release
-        if: inputs.tag != ''
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ inputs.tag }}
+          TAG: ${{ steps.resolve-tag.outputs.tag }}
         run: |
           set -euo pipefail
 
