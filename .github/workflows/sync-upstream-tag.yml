@@ -25,12 +25,13 @@ jobs:
         with:
           fetch-depth: 0
           fetch-tags: true
-          token: ${{ secrets.GITHUB_TOKEN }}
+          # SYNC_TOKEN needs Contents: read/write and Workflows: read/write.
+          token: ${{ secrets.SYNC_TOKEN }}
 
       - name: Find upstream Latest release tag
         id: upstream
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
         shell: bash
         run: |
           set -euo pipefail
